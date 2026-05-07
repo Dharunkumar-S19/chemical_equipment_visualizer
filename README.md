@@ -9,7 +9,7 @@
 
 ## 🌐 Live Demo
 
-### **🚀 [https://ashwin-potash.duckdns.org/](https://ashwin-potash.duckdns.org/)**
+### **🚀 [https://chemical-potash.duckdns.org//](https://chemical-potash.duckdns.org/)**
 
 ### 📹 Video Demo & Documentation
 - **Video Demo**: [Google Drive Link](#) _(Add your drive link here)_
