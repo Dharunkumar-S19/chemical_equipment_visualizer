@@ -3,7 +3,7 @@ import json
 from typing import Optional, Dict, Any
 
 class APIClient:
-    def __init__(self, base_url: str = "http://127.0.0.1:8000/api/"):
+    def __init__(self, base_url: str = "https://ashwin-potash.duckdns.org/api/"):
         self.base_url = base_url
         self.access_token: Optional[str] = None
         self.refresh_token: Optional[str] = None

@@ -158,7 +158,7 @@ def analyze_dataframe(df):
     ai_summary = "AI Insights unavailable."
     try:
         model = genai.GenerativeModel(
-            'gemini-1.5-flash-latest',
+            'gemini-1.5-flash',
             generation_config=genai.types.GenerationConfig(
                 temperature=0.7,
                 max_output_tokens=2048,

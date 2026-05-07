@@ -4,17 +4,20 @@ Django settings for backend project.
 
 from pathlib import Path
 import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-change-this-key-for-production-deployment'
+SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-change-this-key-for-production-deployment')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.getenv('DEBUG', 'True') == 'True'
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
 
 # Application definition
 
@@ -68,8 +71,12 @@ WSGI_APPLICATION = 'backend.wsgi.application'
 # Database
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': os.getenv('DB_NAME', 'potash_db'),
+        'USER': os.getenv('DB_USER', 'potash_user'),
+        'PASSWORD': os.getenv('DB_PASSWORD', ''),
+        'HOST': os.getenv('DB_HOST', 'localhost'),
+        'PORT': os.getenv('DB_PORT', '5432'),
     }
 }
 
@@ -96,7 +103,8 @@ USE_I18N = True
 USE_TZ = True
 
 # Static files (CSS, JavaScript, Images)
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
+STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
 
 # Media Files (For CSV Uploads)
 MEDIA_URL = '/media/'
@@ -114,6 +122,14 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:5173",
     "http://127.0.0.1:3000",
 ]
+
+# Add production origins from environment
+if os.getenv('CORS_ORIGINS'):
+    CORS_ALLOWED_ORIGINS.extend(os.getenv('CORS_ORIGINS').split(','))
+
+# Allow all origins in production (or configure specific domains)
+if not DEBUG:
+    CORS_ALLOW_ALL_ORIGINS = True
 
 # Django Rest Framework Configuration
 REST_FRAMEWORK = {
