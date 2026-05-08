@@ -42,153 +42,252 @@ genai.configure(api_key=GEMINI_API_KEY)
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 
-# --- HELPER FUNCTION FOR ANALYSIS ---
+# --- FULL DATA SCIENCE PIPELINE ---
 def analyze_dataframe(df):
-    """Enhanced analysis with trend detection and better statistics"""
-    # 1. Smart Column Detection
+
+    # ── STEP 1: Smart Column Detection ──────────────────────────────
     def get_col(candidates):
         for col in df.columns:
             if col.lower() in [c.lower() for c in candidates]: return col
         return None
 
-    col_type = get_col(['Type', 'Equipment Type', 'Category', 'Equipment_Type'])
-    col_flow = get_col(['Flowrate', 'Flow', 'Flow Rate', 'Flow_Rate'])
-    col_press = get_col(['Pressure', 'Press', 'Bar'])
-    col_temp = get_col(['Temperature', 'Temp', 'Deg C', 'DegC'])
-    col_name = get_col(['Equipment_Name', 'Name', 'Equipment Name', 'Equipment'])
+    col_type      = get_col(['Type', 'Equipment Type', 'Category', 'Equipment_Type'])
+    col_flow      = get_col(['Flowrate', 'Flow', 'Flow Rate', 'Flow_Rate'])
+    col_press     = get_col(['Pressure', 'Press', 'Bar'])
+    col_temp      = get_col(['Temperature', 'Temp', 'Deg C', 'DegC'])
+    col_name      = get_col(['Equipment_Name', 'Name', 'Equipment Name', 'Equipment'])
     col_timestamp = get_col(['Timestamp', 'Date', 'Time', 'DateTime'])
 
-    # 2. Cleaning Data
-    numeric_cols = []
-    if col_flow: numeric_cols.append(col_flow)
-    if col_press: numeric_cols.append(col_press)
-    if col_temp: numeric_cols.append(col_temp)
+    numeric_cols = [c for c in [col_flow, col_press, col_temp] if c]
 
+    # ── STEP 2: Pre-Cleaning Report (before any changes) ────────────
+    raw_shape        = df.shape
+    duplicate_count  = int(df.duplicated().sum())
+    missing_before   = {}
+    for col in df.columns:
+        n = int(df[col].isna().sum())
+        if n > 0:
+            missing_before[col] = {'count': n, 'percentage': round(n / len(df) * 100, 2)}
+
+    # ── STEP 3: Data Cleaning ────────────────────────────────────────
+    # 3a. Strip whitespace from string columns
+    for col in df.select_dtypes(include='object').columns:
+        df[col] = df[col].str.strip()
+
+    # 3b. Remove duplicate rows
+    df = df.drop_duplicates()
+    rows_after_dedup = len(df)
+
+    # 3c. Convert numeric columns (coerce bad values to NaN)
     for col in numeric_cols:
         df[col] = pd.to_numeric(df[col], errors='coerce')
-    
-    df = df.dropna(subset=numeric_cols)
 
-    # 3. Calculate Correlation
+    # 3d. Fill missing numeric values with median (robust to outliers)
+    missing_filled = {}
+    for col in numeric_cols:
+        n_missing = int(df[col].isna().sum())
+        if n_missing > 0:
+            median_val = df[col].median()
+            df[col].fillna(median_val, inplace=True)
+            missing_filled[col] = {'filled': n_missing, 'fill_value': round(float(median_val), 4)}
+
+    # 3e. Fill missing categorical columns with mode
+    for col in df.select_dtypes(include='object').columns:
+        n_missing = int(df[col].isna().sum())
+        if n_missing > 0 and not df[col].mode().empty:
+            df[col].fillna(df[col].mode()[0], inplace=True)
+
+    cleaning_report = {
+        'original_rows':    raw_shape[0],
+        'original_cols':    raw_shape[1],
+        'duplicates_removed': duplicate_count,
+        'rows_after_cleaning': len(df),
+        'missing_before':   missing_before,
+        'missing_filled':   missing_filled,
+    }
+
+    # ── STEP 4: Outlier Detection & Treatment ───────────────────────
+    outliers        = 0
+    outlier_details = []
+    outlier_treatment = {}
+
+    for col in numeric_cols:
+        # Z-score method
+        z_scores     = np.abs(stats.zscore(df[col]))
+        outlier_mask = z_scores > 3
+        n_outliers   = int(np.sum(outlier_mask))
+
+        # IQR method
+        Q1, Q3 = df[col].quantile(0.25), df[col].quantile(0.75)
+        IQR    = Q3 - Q1
+        lower, upper = Q1 - 1.5 * IQR, Q3 + 1.5 * IQR
+        iqr_outliers = int(((df[col] < lower) | (df[col] > upper)).sum())
+
+        # Cap outliers using IQR bounds (Winsorization)
+        df[col] = df[col].clip(lower=lower, upper=upper)
+
+        outliers += n_outliers
+        if n_outliers > 0:
+            outlier_details.append({
+                'parameter':  col,
+                'count':      n_outliers,
+                'percentage': round(n_outliers / len(df) * 100, 2),
+                'iqr_count':  iqr_outliers,
+                'lower_bound': round(float(lower), 4),
+                'upper_bound': round(float(upper), 4),
+            })
+            outlier_treatment[col] = {
+                'method': 'IQR Winsorization',
+                'lower_cap': round(float(lower), 4),
+                'upper_cap': round(float(upper), 4),
+            }
+
+    # ── STEP 5: EDA — Descriptive Statistics ────────────────────────
+    statistics = {}
+    for col in numeric_cols:
+        skewness  = float(df[col].skew())
+        kurt      = float(df[col].kurtosis())
+        cv        = float(df[col].std() / df[col].mean() * 100) if df[col].mean() != 0 else 0
+        statistics[col] = {
+            'mean':     float(df[col].mean()),
+            'median':   float(df[col].median()),
+            'mode':     float(df[col].mode()[0]) if not df[col].mode().empty else None,
+            'std':      float(df[col].std()),
+            'variance': float(df[col].var()),
+            'min':      float(df[col].min()),
+            'max':      float(df[col].max()),
+            'range':    float(df[col].max() - df[col].min()),
+            'q25':      float(df[col].quantile(0.25)),
+            'q75':      float(df[col].quantile(0.75)),
+            'iqr':      float(df[col].quantile(0.75) - df[col].quantile(0.25)),
+            'skewness': round(skewness, 4),
+            'kurtosis': round(kurt, 4),
+            'cv_percent': round(cv, 2),
+            'skew_interpretation': (
+                'Highly right-skewed' if skewness > 1 else
+                'Moderately right-skewed' if skewness > 0.5 else
+                'Highly left-skewed' if skewness < -1 else
+                'Moderately left-skewed' if skewness < -0.5 else 'Approximately symmetric'
+            ),
+        }
+
+    # ── STEP 6: EDA — Normality Test (Shapiro-Wilk) ─────────────────
+    normality_tests = {}
+    for col in numeric_cols:
+        sample = df[col].dropna()
+        if len(sample) >= 3:
+            sample_data = sample if len(sample) <= 5000 else sample.sample(5000, random_state=42)
+            stat_val, p_val = stats.shapiro(sample_data)
+            normality_tests[col] = {
+                'statistic': round(float(stat_val), 4),
+                'p_value':   round(float(p_val), 4),
+                'is_normal': bool(p_val > 0.05),
+                'interpretation': 'Normal distribution' if p_val > 0.05 else 'Non-normal distribution'
+            }
+
+    # ── STEP 7: EDA — Correlation Matrix ────────────────────────────
     correlation = {}
     if len(numeric_cols) > 1:
         corr_matrix = df[numeric_cols].corr()
         for i, row in enumerate(corr_matrix.index):
             for j, col in enumerate(corr_matrix.columns):
                 if i < j:
-                    correlation[f"{row} vs {col}"] = round(corr_matrix.loc[row, col], 2)
+                    val = round(corr_matrix.loc[row, col], 2)
+                    correlation[f"{row} vs {col}"] = {
+                        'value': val,
+                        'strength': (
+                            'Strong positive' if val >= 0.7 else
+                            'Moderate positive' if val >= 0.4 else
+                            'Strong negative' if val <= -0.7 else
+                            'Moderate negative' if val <= -0.4 else 'Weak'
+                        )
+                    }
 
-    # 4. Health Score Algorithm (Enhanced)
+    # ── STEP 8: Health Score ─────────────────────────────────────────
     health_scores = []
-    for index, row in df.iterrows():
+    for _, row in df.iterrows():
         score = 100
         for col in numeric_cols:
-            mean = df[col].mean()
-            std = df[col].std()
-            if std > 0:
-                z = abs((row[col] - mean) / std)
-                if z > 3: score -= 30
+            mean_v = df[col].mean()
+            std_v  = df[col].std()
+            if std_v > 0:
+                z = abs((row[col] - mean_v) / std_v)
+                if z > 3:   score -= 30
                 elif z > 2: score -= 20
                 elif z > 1: score -= 10
         health_scores.append(max(0, score))
-    
     df['Health_Score'] = health_scores
 
-    # 5. Outlier Detection
-    outliers = 0
-    outlier_details = []
-    for col in numeric_cols:
-        z_scores = np.abs(stats.zscore(df[col]))
-        outlier_mask = z_scores > 3
-        outliers += np.sum(outlier_mask)
-        if np.sum(outlier_mask) > 0:
-            outlier_details.append({
-                'parameter': col,
-                'count': int(np.sum(outlier_mask)),
-                'percentage': round(np.sum(outlier_mask) / len(df) * 100, 2)
-            })
-
-    # 6. Statistical Summary
-    statistics = {}
-    for col in numeric_cols:
-        statistics[col] = {
-            'mean': float(df[col].mean()),
-            'median': float(df[col].median()),
-            'std': float(df[col].std()),
-            'min': float(df[col].min()),
-            'max': float(df[col].max()),
-            'q25': float(df[col].quantile(0.25)),
-            'q75': float(df[col].quantile(0.75))
-        }
-
-    # 7. Trend Analysis (if timestamp exists)
+    # ── STEP 9: Trend Analysis ───────────────────────────────────────
     trends = {}
     if col_timestamp:
         try:
             df[col_timestamp] = pd.to_datetime(df[col_timestamp], errors='coerce')
-            df = df.dropna(subset=[col_timestamp])
-            df = df.sort_values(col_timestamp)
-            
+            df = df.dropna(subset=[col_timestamp]).sort_values(col_timestamp)
             for col in numeric_cols:
-                # Simple linear regression for trend
                 x = np.arange(len(df))
-                y = df[col].values
-                slope, intercept = np.polyfit(x, y, 1)
+                slope, _ = np.polyfit(x, df[col].values, 1)
                 trends[col] = {
-                    'direction': 'increasing' if slope > 0 else 'decreasing',
-                    'slope': float(slope),
+                    'direction':   'increasing' if slope > 0 else 'decreasing',
+                    'slope':       float(slope),
                     'change_rate': float(slope / df[col].mean() * 100) if df[col].mean() != 0 else 0
                 }
         except:
             pass
 
-    # 8. Equipment Type Analysis
+    # ── STEP 10: Equipment Type Analysis ────────────────────────────
     type_stats = {}
     if col_type:
         for eq_type in df[col_type].unique():
             type_df = df[df[col_type] == eq_type]
-            type_stats[eq_type] = {
-                'count': int(len(type_df)),
-                'avg_health': float(type_df['Health_Score'].mean()),
+            type_stats[str(eq_type)] = {
+                'count':        int(len(type_df)),
+                'avg_health':   float(type_df['Health_Score'].mean()),
                 'avg_pressure': float(type_df[col_press].mean()) if col_press else 0,
-                'avg_temp': float(type_df[col_temp].mean()) if col_temp else 0
+                'avg_temp':     float(type_df[col_temp].mean()) if col_temp else 0,
+                'avg_flow':     float(type_df[col_flow].mean()) if col_flow else 0,
             }
 
-    # 9. Enhanced AI Analysis with Better Prompting
+    # ── STEP 11: AI Analysis ───────────────────────────────────────────
     ai_summary = "AI Insights unavailable."
     try:
         model = genai.GenerativeModel(
             'gemini-1.5-flash',
-            generation_config=genai.types.GenerationConfig(
-                temperature=0.7,
-                max_output_tokens=2048,
-            )
+            generation_config=genai.types.GenerationConfig(temperature=0.7, max_output_tokens=2048)
         )
-        
-        # Build detailed equipment breakdown
-        equipment_types = df[col_type].value_counts().to_dict() if col_type else {}
+
+        equipment_types     = df[col_type].value_counts().to_dict() if col_type else {}
         equipment_breakdown = "\n".join([f"  • {k}: {v} units ({v/len(df)*100:.1f}%)" for k, v in list(equipment_types.items())[:10]])
-        
-        # Identify critical equipment
+
         critical_equipment = df[df['Health_Score'] < 50]
         critical_list = ""
         if len(critical_equipment) > 0:
-            critical_list = "\n".join([f"  • {row.get(col_name, 'Unknown')}: Health {row['Health_Score']:.0f}%" 
-                                      for _, row in critical_equipment.head(5).iterrows()])
-        
-        # Parameter ranges and deviations
+            critical_list = "\n".join([f"  • {row.get(col_name, 'Unknown')}: Health {row['Health_Score']:.0f}%"
+                                       for _, row in critical_equipment.head(5).iterrows()])
+
         param_analysis = ""
         for col in numeric_cols:
-            cv = (df[col].std() / df[col].mean() * 100) if df[col].mean() != 0 else 0
-            param_analysis += f"\n  • {col}: Mean={df[col].mean():.2f}, StdDev={df[col].std():.2f}, CV={cv:.1f}%"
-        
-        # Correlation insights
-        strong_correlations = {k: v for k, v in correlation.items() if abs(v) > 0.7}
+            s = statistics[col]
+            param_analysis += (f"\n  • {col}: Mean={s['mean']:.2f}, Median={s['median']:.2f}, "
+                               f"StdDev={s['std']:.2f}, CV={s['cv_percent']:.1f}%, "
+                               f"Skew={s['skewness']} ({s['skew_interpretation']})")
+
+        strong_correlations = {k: v['value'] for k, v in correlation.items() if abs(v['value']) > 0.7}
         corr_text = "\n".join([f"  • {k}: {v:.2f}" for k, v in strong_correlations.items()]) if strong_correlations else "  • No strong correlations detected"
+
+        cleaning_summary = (f"Removed {cleaning_report['duplicates_removed']} duplicates. "
+                            f"Filled {sum(v['filled'] for v in cleaning_report['missing_filled'].values())} missing values with median. "
+                            f"Capped {outliers} outliers using IQR Winsorization.")
         
         separator = "=" * 63
-        
-        prompt = f"""As a senior chemical process engineer with 20+ years of experience, analyze this industrial equipment dataset and provide actionable insights.
+
+        prompt = f"""As a senior chemical process engineer with 20+ years of experience, analyze this industrial equipment dataset.
+
+{separator}
+DATA QUALITY REPORT
+{separator}
+{cleaning_summary}
+Missing values before cleaning: {missing_before}
 
 {separator}
 DATASET OVERVIEW
@@ -198,7 +297,7 @@ Equipment Categories:
 {equipment_breakdown}
 
 {separator}
-OPERATIONAL PARAMETERS
+OPERATIONAL PARAMETERS (Post-Cleaning)
 {separator}
 {param_analysis}
 
@@ -207,11 +306,10 @@ Overall System Health: {np.mean(health_scores):.1f}%
 {separator}
 ANOMALY & RISK INDICATORS
 {separator}
-Statistical Outliers Detected: {outliers} data points (Z-score > 3 sigma)
+Statistical Outliers Detected: {outliers} data points (Z-score > 3 sigma, capped via IQR)
 Equipment Below Optimal Performance (<70%): {len([s for s in health_scores if s < 70])} units
-Critical Equipment Requiring Immediate Attention (<50%): {len([s for s in health_scores if s < 50])} units
-
-{f"Critical Equipment List: {critical_list}" if critical_list else ""}
+Critical Equipment (<50%): {len([s for s in health_scores if s < 50])} units
+{f"Critical Equipment List:{chr(10)}{critical_list}" if critical_list else ""}
 
 {separator}
 CORRELATION ANALYSIS
@@ -223,24 +321,22 @@ Strong Correlations (|r| > 0.7):
 REQUIRED ANALYSIS OUTPUT
 {separator}
 
-Provide a comprehensive professional analysis in the following structure:
-
 EXECUTIVE SUMMARY
-Provide 3-4 sentences covering overall system health status, most critical finding requiring immediate action, primary operational concern, and overall risk level.
+3-4 sentences: overall health, most critical finding, primary concern, risk level.
 
 KEY FINDINGS
-Provide 5-6 specific data-driven findings about equipment performance patterns, parameter relationships, efficiency observations, unusual patterns, and comparative analysis.
+5-6 data-driven findings on performance patterns, parameter relationships, anomalies.
 
 RISK ASSESSMENT
-Identify 4-5 specific risks including equipment failure risks, safety concerns, process efficiency risks, maintenance-related risks, and operational continuity threats.
+4-5 specific risks: failure risks, safety concerns, efficiency risks, maintenance risks.
 
 ACTIONABLE RECOMMENDATIONS
-Provide 6-8 prioritized recommendations organized by timeline: IMMEDIATE (24-48 hours), SHORT-TERM (1-2 weeks), MEDIUM-TERM (1-3 months), and LONG-TERM (3-6 months). Be specific with equipment types, target parameter ranges, expected impact, and monitoring frequency.
+6-8 prioritized recommendations: IMMEDIATE (24-48h), SHORT-TERM (1-2 weeks), MEDIUM-TERM (1-3 months), LONG-TERM (3-6 months).
 
 TECHNICAL INSIGHTS
-Provide 3-4 deeper technical observations about process optimization, energy efficiency, equipment lifecycle, and predictive maintenance.
+3-4 observations on process optimization, energy efficiency, predictive maintenance.
 
-Use professional engineering terminology. Be specific with numbers and thresholds. Format with clear sections and bullet points."""
+Use professional engineering terminology. Be specific with numbers. Format with clear sections and bullet points."""
         
         response = model.generate_content(prompt)
         ai_summary = response.text
@@ -250,16 +346,15 @@ Use professional engineering terminology. Be specific with numbers and threshold
         import traceback
         traceback.print_exc()
         
-        # Enhanced fallback analysis
         critical_count = len([s for s in health_scores if s < 50])
-        warning_count = len([s for s in health_scores if 50 <= s < 70])
+        warning_count  = len([s for s in health_scores if 50 <= s < 70])
         equipment_types = df[col_type].value_counts().to_dict() if col_type else {}
-        
-        action_msg = 'Immediate action is required for critical equipment.' if critical_count > 0 else 'System is operating within acceptable parameters.'
-        variability_level = 'High' if any((df[col].std() / df[col].mean() * 100) > 20 for col in numeric_cols if df[col].mean() != 0) else 'Moderate'
-        risk_level = 'HIGH' if critical_count > 0 else 'MEDIUM' if warning_count > 3 else 'LOW'
-        data_quality = 'Sensor calibration recommended' if outliers > len(df) * 0.05 else 'Data quality is acceptable'
-        reliability = 'excellent' if np.mean(health_scores) >= 85 else 'good' if np.mean(health_scores) >= 70 else 'concerning'
+
+        action_msg        = 'Immediate action is required for critical equipment.' if critical_count > 0 else 'System is operating within acceptable parameters.'
+        variability_level = 'High' if any(statistics[col]['cv_percent'] > 20 for col in numeric_cols) else 'Moderate'
+        risk_level        = 'HIGH' if critical_count > 0 else 'MEDIUM' if warning_count > 3 else 'LOW'
+        data_quality      = 'Sensor calibration recommended' if outliers > len(df) * 0.05 else 'Data quality is acceptable'
+        reliability       = 'excellent' if np.mean(health_scores) >= 85 else 'good' if np.mean(health_scores) >= 70 else 'concerning'
         
         ai_summary = f"""## EXECUTIVE SUMMARY
 
@@ -316,36 +411,42 @@ LONG-TERM (3-6 months):
 Note: AI analysis temporarily unavailable. This is an automated statistical summary."""
 
     return {
-        "total_count": int(len(df)),
-        "outliers_count": int(outliers),
-        "outlier_details": outlier_details,
-        "health_score_avg": float(np.mean(health_scores)),
-        "health_score_distribution": {
+        # Cleaning & Quality
+        'cleaning_report':    cleaning_report,
+        'outlier_treatment':  outlier_treatment,
+        # Core counts
+        'total_count':        int(len(df)),
+        'outliers_count':     int(outliers),
+        'outlier_details':    outlier_details,
+        # Health
+        'health_score_avg':   float(np.mean(health_scores)),
+        'health_score_distribution': {
             'excellent': int(len([s for s in health_scores if s >= 90])),
-            'good': int(len([s for s in health_scores if 70 <= s < 90])),
-            'fair': int(len([s for s in health_scores if 50 <= s < 70])),
-            'poor': int(len([s for s in health_scores if s < 50]))
+            'good':      int(len([s for s in health_scores if 70 <= s < 90])),
+            'fair':      int(len([s for s in health_scores if 50 <= s < 70])),
+            'poor':      int(len([s for s in health_scores if s < 50]))
         },
-        "type_distribution": df[col_type].value_counts().to_dict() if col_type else {},
-        "type_statistics": type_stats,
-        "correlation": correlation,
-        "statistics": statistics,
-        "trends": trends,
-        "ai_insights": ai_summary,
-        "averages": {
-            "Flowrate": float(df[col_flow].mean()) if col_flow else 0,
-            "Pressure": float(df[col_press].mean()) if col_press else 0,
-            "Temperature": float(df[col_temp].mean()) if col_temp else 0
+        # EDA
+        'statistics':         statistics,
+        'normality_tests':    normality_tests,
+        'correlation':        correlation,
+        'trends':             trends,
+        # Equipment
+        'type_distribution':  df[col_type].value_counts().to_dict() if col_type else {},
+        'type_statistics':    type_stats,
+        # AI
+        'ai_insights':        ai_summary,
+        # Averages
+        'averages': {
+            'Flowrate':    float(df[col_flow].mean())  if col_flow  else 0,
+            'Pressure':    float(df[col_press].mean()) if col_press else 0,
+            'Temperature': float(df[col_temp].mean())  if col_temp  else 0,
         },
-        "raw_data": df.head(20).fillna("").to_dict(orient='records'),
-        "full_df": df,
-        "column_names": {
-            'type': col_type,
-            'flow': col_flow,
-            'pressure': col_press,
-            'temperature': col_temp,
-            'name': col_name,
-            'timestamp': col_timestamp
+        'raw_data':     df.head(20).fillna('').to_dict(orient='records'),
+        'full_df':      df,
+        'column_names': {
+            'type': col_type, 'flow': col_flow, 'pressure': col_press,
+            'temperature': col_temp, 'name': col_name, 'timestamp': col_timestamp
         }
     }
 
